@@ -1,5 +1,5 @@
 # ── EsaSim block ──────────────────────────────────────────────────────
-# Text to music (ws-text-to-music) · version 44 · worker block, Python: def run(ctx)
+# Text to music (ws-text-to-music) · version 50 · worker block, Python: def run(ctx)
 # Compose N seeded music takes from one prompt with open Hugging Face models, small to large: MusicGen (300M–3.3B), Stable Audio Open, ACE-Step 1.5 XL and MiniMax Music 3 (songs with lyrics), on an NVID
 # Workspace: Gianluca De Novi's workspace · Author: Gianluca De Novi
 # Saved: 2026-11-30
@@ -998,6 +998,274 @@ except Exception as exc:
 '''
 
 
+# ---------------------------------------------------------------- takes library on the worker
+LIB_MAX = 150
+LIB_META = ("track", "take", "model", "repo", "seed", "seconds", "rate", "channels", "bpm", "key", "made_in_s", "device",
+            "quantization", "prompt")
+
+
+def _safe_id(v):
+    return re.sub(r"[^0-9A-Za-z-]+", "-", str(v)).strip("-")[:24]
+
+
+def this_run_id(ctx):
+    for a in ("run_id", "job_id", "job"):
+        v = getattr(ctx, a, None)
+        if isinstance(v, (int, str)) and _safe_id(v):
+            return _safe_id(v)
+    for k in ("ESASIM_RUN_ID", "ESASIM_JOB_ID", "ESASIM_JOB"):
+        if os.environ.get(k) and _safe_id(os.environ[k]):
+            return _safe_id(os.environ[k])
+    here = os.path.abspath(os.getcwd())
+    job = os.path.dirname(here)
+    if os.path.basename(os.path.dirname(job)) == "jobs" and _safe_id(os.path.basename(job)):
+        return _safe_id(os.path.basename(job))
+    import time as _t
+    return _t.strftime("%y%m%d%H%M%S")
+
+
+class Library:
+    """The takes made on this worker, kept in its cache so that every run can hand the earlier ones back to the takes
+    view (a view only reads the files of the run it shows). Cleared with the worker's cache; a take deleted in the view
+    is removed at the end of the next run."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.dir = data_dir("text-to-music-library")
+        self.ix = os.path.join(self.dir, "index.json")
+        self.run = this_run_id(ctx)
+        try:
+            with open(self.ix, encoding="utf-8") as fh:
+                self.idx = json.load(fh)
+        except Exception:
+            self.idx = {"takes": []}
+        self.idx.setdefault("takes", [])
+        nxt = int(self.idx.get("next") or 1)    # track numbers: one counter for every take, never reused
+        for e in sorted(self.idx["takes"], key=lambda x: x.get("added") or 0):
+            m = e.setdefault("meta", {})
+            if not m.get("track"):
+                m["track"] = nxt
+                nxt += 1
+            else:
+                nxt = max(nxt, int(m["track"]) + 1)
+        self.idx["next"] = nxt
+
+    def next_track(self):
+        n = int(self.idx.get("next") or 1)
+        self.idx["next"] = n + 1
+        return n
+
+    def save(self):
+        tmp = self.ix + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.idx, fh)
+        os.replace(tmp, self.ix)
+
+    @staticmethod
+    def _put(src, dst):
+        if os.path.exists(dst):
+            return
+        try:
+            os.link(src, dst)                 # same disk: no copy
+        except Exception:
+            shutil.copyfile(src, dst)
+
+    def _drop(self, e):
+        for fn in (e.get("file"), e.get("mp3")):
+            if fn:
+                try:
+                    os.remove(os.path.join(self.dir, e["run"], fn))
+                except OSError:
+                    pass
+        try:
+            os.rmdir(os.path.join(self.dir, e["run"]))
+        except OSError:
+            pass
+
+    def add(self, row, wav, mp3=None, run=None):
+        run = run or self.run
+        sub = os.path.join(self.dir, run)
+        os.makedirs(sub, exist_ok=True)
+        e = {"run": run, "file": os.path.basename(wav), "mp3": os.path.basename(mp3) if mp3 else "",
+             "meta": {k: row.get(k) for k in LIB_META if row.get(k) not in (None, "")}, "added": os.path.getmtime(wav)}
+        if not e["meta"].get("track"):
+            e["meta"]["track"] = self.next_track()
+        self._put(wav, os.path.join(sub, e["file"]))
+        if mp3:
+            self._put(mp3, os.path.join(sub, e["mp3"]))
+        self.idx["takes"] = [x for x in self.idx["takes"] if not (x["run"] == run and x["file"] == e["file"])] + [e]
+
+    def trim(self):
+        t = sorted(self.idx["takes"], key=lambda x: x.get("added") or 0)
+        for e in t[:-LIB_MAX]:
+            self._drop(e)
+        self.idx["takes"] = t[-LIB_MAX:]
+
+    def forget(self, stems):
+        stems = set(stems)                    # "run|stem" (takes of different runs can share a file name), or "*"
+        keep = []
+        for e in self.idx["takes"]:
+            if "*" in stems or ("%s|%s" % (e["run"], e["file"][:-4])) in stems:
+                self._drop(e)
+            else:
+                keep.append(e)
+        gone = len(self.idx["takes"]) - len(keep)
+        self.idx["takes"] = keep
+        return gone
+
+    def import_jobs(self):
+        """Once: the takes of runs made on this worker before the library existed, from their job folders."""
+        if self.idx.get("imported"):
+            return 0
+        self.idx["imported"] = True
+        here = os.path.abspath(os.getcwd())
+        job = os.path.dirname(here)
+        jobs = os.path.dirname(job)
+        if os.path.basename(jobs) != "jobs":
+            return 0
+        n = 0
+        try:
+            dirs = sorted([d for d in os.scandir(jobs) if d.is_dir() and d.path != job], key=lambda d: d.stat().st_mtime)[-80:]
+        except OSError:
+            return 0
+        for d in dirs:
+            found = {}
+            for root, _, files in os.walk(d.path):
+                for f in files:
+                    found.setdefault(f, os.path.join(root, f))
+            if "music.csv" not in found:
+                continue
+            try:
+                with open(found["music.csv"], newline="", encoding="utf-8") as fh:
+                    rows = list(csv.DictReader(fh))
+            except Exception:
+                continue
+            for r in rows:
+                wav = found.get(r.get("file") or "")
+                if not wav:
+                    continue
+                try:
+                    self.add(r, wav, found.get(r.get("mp3") or "") if r.get("mp3") else None, run=_safe_id(d.name))
+                    n += 1
+                except Exception:
+                    pass
+        return n
+
+    def export(self):
+        """The earlier takes go out with this run, named r<run>__<file>, with library.csv (their run and settings)."""
+        rows = []
+        for e in self.idx["takes"]:
+            if e["run"] == self.run:
+                continue
+            src = os.path.join(self.dir, e["run"], e["file"])
+            if not os.path.exists(src):
+                continue
+            name = "r%s__%s" % (e["run"], e["file"])
+            self._put(src, self.ctx.output("music", name))
+            mp3 = ""
+            if e.get("mp3") and os.path.exists(os.path.join(self.dir, e["run"], e["mp3"])):
+                mp3 = "r%s__%s" % (e["run"], e["mp3"])
+                self._put(os.path.join(self.dir, e["run"], e["mp3"]), self.ctx.output("mp3", mp3))
+            row = {"run": e["run"], "file": name, "mp3": mp3}
+            row.update(e.get("meta") or {})
+            rows.append(row)
+        if rows:
+            fields = []
+            for r in rows:
+                for k in r:
+                    if k not in fields:
+                        fields.append(k)
+            with open(self.ctx.output("table", "library.csv"), "w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=fields)
+                w.writeheader()
+                w.writerows(rows)
+        return len(rows)
+
+    def announce(self):
+        """The list of earlier takes, live at the start of the run: the takes view keeps them in its list while the run
+        composes (their files can be opened when the run ends)."""
+        items = []
+        for e in self.idx["takes"]:
+            if e["run"] == self.run or not os.path.exists(os.path.join(self.dir, e["run"], e["file"])):
+                continue
+            m = dict(e.get("meta") or {})
+            if m.get("prompt"):
+                m["prompt"] = str(m["prompt"])[:400]
+            items.append({"run": e["run"], "file": e["file"], "mp3": e.get("mp3") or "", "meta": m})
+        for k in range(0, len(items), 25):
+            try:
+                self.ctx.telemetry("ttm_library", {"part": k // 25, "of": (len(items) + 24) // 25, "takes": items[k:k + 25]})
+            except Exception:
+                return
+
+    def serve(self):
+        """While the run goes, the takes view can ask for an earlier take (ttm_need {ids: ["run|stem"]}): its MP3 goes
+        out on the live channel ttm_audio, so it plays before the run ends (views cannot open other runs' files)."""
+        import threading
+        import time as _t
+        self.closed = False
+        if getattr(self, "_thread", None) is not None and self._thread.is_alive():
+            return
+        sent = getattr(self, "_sent", None) or set()
+        self._sent = sent
+
+        def loop():
+            while not self.closed:
+                try:
+                    msgs = self.ctx.messages("ttm_need") or []
+                except Exception:
+                    msgs = []
+                for m in msgs if isinstance(msgs, list) else [msgs]:
+                    d = m.get("data", m) if isinstance(m, dict) else m
+                    ids = d.get("ids") if isinstance(d, dict) else d
+                    for i in (ids if isinstance(ids, (list, tuple)) else []):
+                        if isinstance(i, str) and i not in sent:
+                            sent.add(i)
+                            try:
+                                self.send_audio(i)
+                            except Exception as exc:
+                                self.ctx.log("Earlier take %s not sent (%s)." % (i, str(exc)[:120]))
+                _t.sleep(0.7)
+
+        self._thread = threading.Thread(target=loop, daemon=True)
+        self._thread.start()
+
+    def send_audio(self, ident):
+        run, _, st = ident.partition("|")
+        hit = [e for e in self.idx["takes"] if e["run"] == run and e["file"][:-4] == st]
+        if not hit:
+            return
+        e = hit[0]
+        fn = e.get("mp3") or e["file"]
+        path = os.path.join(self.dir, run, fn)
+        if not os.path.exists(path) or os.path.getsize(path) > 25 * 2 ** 20:
+            return
+        with open(path, "rb") as fh:
+            b64 = base64.b64encode(fh.read()).decode("ascii")
+        mime = "audio/mpeg" if fn.lower().endswith(".mp3") else "audio/wav"
+        piece = 45000                       # EsaSim refuses telemetry items over 60 KB
+        parts = max(1, (len(b64) + piece - 1) // piece)
+        for k in range(parts):
+            self.ctx.telemetry("ttm_audio", {"id": ident, "part": k, "parts": parts, "mime": mime,
+                                             "b64": b64[k * piece:(k + 1) * piece]})
+        self.ctx.log("Earlier take %s sent to the takes view (%.1f MB)." % (ident, len(b64) * 0.75 / 2 ** 20))
+
+    def forget_from_view(self):
+        """Takes deleted in the takes view arrive as messages ttm_forget {stems: [...]} ("*" for all)."""
+        stems = []
+        try:
+            msgs = self.ctx.messages("ttm_forget") or []
+        except Exception:
+            msgs = []
+        for m in msgs if isinstance(msgs, list) else [msgs]:
+            d = m.get("data", m) if isinstance(m, dict) else m
+            if isinstance(d, dict):
+                d = d.get("stems") or []
+            if isinstance(d, (list, tuple)):
+                stems += [str(s) for s in d]
+        return self.forget(stems) if stems else 0
+
+
 def run(ctx):
     p = ctx.params
     hb = {"phase": "preparing", "message": "Preparing", "percent": 1}
@@ -1009,6 +1277,8 @@ def run(ctx):
             ctx.progress(int(pct), message)
         hb.update(phase=phase, message=message)
         d = {"phase": phase, "message": message, "percent": hb["percent"], "block": "music"}
+        if hb.get("session"):
+            d.update(session=True, job=hb.get("job"))
         d.update(extra)
         ctx.telemetry("studio_status", d)
         ctx.log("[music] " + message)
@@ -1017,21 +1287,148 @@ def run(ctx):
         while not stop.wait(15):
             try:
                 ctx.progress(int(hb["percent"]), hb["message"])
-                ctx.telemetry("studio_status", {"phase": hb["phase"], "message": hb["message"], "percent": hb["percent"],
-                                                "block": "music", "heartbeat": True})
+                beat = {"phase": hb["phase"], "message": hb["message"], "percent": hb["percent"], "block": "music", "heartbeat": True}
+                if hb.get("session"):
+                    beat.update(session=True, job=hb.get("job"))
+                ctx.telemetry("studio_status", beat)
             except Exception:
                 pass
 
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
-        return compose(ctx, p, status, hb)
+        if p.get("session") in (True, "true", "True", 1, "1"):
+            return session(ctx, p, status, hb)
+        res = compose(ctx, p, status, hb) or {}
+        lib = res.pop("_lib", None)
+        if wants_session(ctx):                 # started by the Music Studio: stay open for the next songs
+            return session(ctx, p, status, hb, lib=lib, first=res)
+        if lib is not None:
+            lib.closed = True
+        return res
     finally:
         stop.set()
 
 
-def compose(ctx, p, status, hb):
+def wants_session(ctx, wait=4.0):
+    """The Music Studio sends ttm_session right after it starts a run: such a run becomes a composing session."""
+    import time as _t
+    end = _t.time() + wait
+    while True:
+        try:
+            msgs = ctx.messages("ttm_session")
+        except Exception:
+            return False
+        if msgs:
+            return True
+        if _t.time() > end:
+            return False
+        _t.sleep(0.5)
+
+
+SESSION_IDLE_S = 2 * 3600
+
+
+def session(ctx, p, status, hb, lib=None, first=None):
+    """A composing session (started by the Music Studio): the run stays open and composes each new song the Studio sends
+    (message ttm_compose {id, params}), so the views are not reloaded by a new run for every song. The model process
+    ends after each song (the GPU is free between songs); the session ends after SESSION_IDLE_S without a new song."""
+    import time as _t
+    hb["session"] = True
+    try:
+        if first is not None:                  # the first song is made: keep its library and wait for the next
+            if lib is not None:
+                lib.serve()
+            raise StopIteration
+        lib = Library(ctx)
+        imported = lib.import_jobs()
+        if imported:
+            ctx.log("Takes library: %d takes of earlier runs on this worker added." % imported)
+        gone = lib.forget_from_view()
+        lib.trim()
+        lib.save()
+        n = lib.export()
+        lib.announce()
+        lib.serve()
+        ctx.log("Takes library: %d earlier take%s handed back to the takes view%s." % (
+            n, "" if n == 1 else "s", (", %d deleted" % gone) if gone else ""))
+    except StopIteration:
+        pass
+    except Exception as exc:
+        ctx.log("Takes library not available (%s): only this session's takes can be played." % str(exc)[:160])
+        lib = None
+    job, k, made, seen = {"id": "first", "params": {}}, 0, 0, set()
+    since = _t.time()
+    if first is not None:
+        job, k, made = None, 1, int(first.get("takes") or 0)
+        ctx.log("Session: open for the next songs from the Music Studio.")
+        status("idle", "Ready for the next song: describe it in Start Here and press Compose. This session closes after "
+                       "%d hours without a new song." % (SESSION_IDLE_S // 3600), 100)
+    while True:
+        if job is not None:
+            k += 1
+            hb["job"] = job["id"]
+            q = dict(p)
+            q.update({a: b for a, b in (job.get("params") or {}).items() if a not in ("session", "token")})
+            q["_prefix"] = "s%02d_" % k
+            ctx.log("Session: song %d." % k)
+            try:
+                made += int((compose(ctx, q, status, hb, lib=lib) or {}).get("takes") or 0)
+            except Exception as exc:
+                status("failed", str(exc)[:300] or "The song could not be composed.", hb["percent"])
+            job = None
+            since = _t.time()
+            status("idle", "Ready for the next song: describe it in Start Here and press Compose. This session closes after "
+                           "%d hours without a new song." % (SESSION_IDLE_S // 3600), 100)
+        try:
+            msgs = ctx.messages("ttm_compose") or []
+        except Exception:
+            msgs = []
+        for m in msgs if isinstance(msgs, list) else [msgs]:
+            d = m.get("data", m) if isinstance(m, dict) else None
+            if not isinstance(d, dict) or not d.get("id") or d["id"] in seen:
+                continue
+            seen.add(d["id"])
+            job = {"id": d["id"], "params": d.get("params") if isinstance(d.get("params"), dict) else {}}
+            break
+        if job is not None:
+            continue
+        left = time_left(ctx)
+        if _t.time() - since > SESSION_IDLE_S or (left is not None and left < 600):
+            break
+        _t.sleep(1)
+    if lib is not None:
+        lib.closed = True
+    hb["job"] = None
+    status("done", "Session closed after %d song%s; the next Compose opens a new one." % (k, "" if k == 1 else "s"), 100)
+    return {"takes": made, "songs": k, "session": True}
+
+
+def compose(ctx, p, status, hb, lib=None):
     import numpy as np
     import soundfile as sf
+
+    in_session = lib is not None
+    prefix = str(p.get("_prefix") or "")
+    try:                                       # the earlier takes go back to the takes view with this run
+        if in_session:
+            raise StopIteration
+        lib = Library(ctx)
+        imported = lib.import_jobs()
+        if imported:
+            ctx.log("Takes library: %d takes of earlier runs on this worker added." % imported)
+        gone = lib.forget_from_view()
+        lib.trim()
+        lib.save()
+        n = lib.export()
+        lib.announce()
+        lib.serve()
+        ctx.log("Takes library: %d earlier take%s handed back to the takes view%s." % (
+            n, "" if n == 1 else "s", (", %d deleted" % gone) if gone else ""))
+    except StopIteration:
+        pass
+    except Exception as exc:
+        ctx.log("Takes library not available (%s): only this run's takes can be played." % str(exc)[:160])
+        lib = None
 
     # ---- settings
     label = str(p.get("model") or "").strip() or next(iter(MODELS))
@@ -1239,7 +1636,7 @@ def compose(ctx, p, status, hb):
             ctx.telemetry("studio_status", {"phase": "generating", "message": hb["message"], "percent": hb["percent"],
                                             "block": "music", "current": ev["take"], "total": count})
         elif kind == "take":
-            name = ev["name"]
+            name = prefix + ev["name"]
             dst = ctx.output("music", name)
             shutil.copyfile(ev["path"], dst)
             mp3_name = ""
@@ -1263,7 +1660,15 @@ def compose(ctx, p, status, hb):
                    "lyrics": "yes" if (family in SONG_FAMILIES and lyrics.strip()) else "", "made_in_s": ev["made_in_s"],
                    "device": info["where"], "quantization": "%d-bit" % info["quant"] if info["quant"] else "none",
                    "prompt": prompt}
+            if lib is not None:
+                row = dict({"track": lib.next_track()}, **row)
             rows.append(row)
+            if lib is not None:
+                try:
+                    lib.add(row, dst, mp3_path if mp3_name else None)
+                    lib.save()
+                except Exception as exc:
+                    ctx.log("Take not kept in the library (%s)." % str(exc)[:160])
             ctx.log("%s: %.1f s of music in %.1f s (seed %d)" % (name, ev["seconds"], ev["made_in_s"], ev["seed"]))
             try:
                 gaps = quiet_stretches(ev["path"])
@@ -1300,11 +1705,11 @@ def compose(ctx, p, status, hb):
     if not rows:
         raise RuntimeError("No music was made.")
 
-    with open(ctx.output("table", "music.csv"), "w", newline="", encoding="utf-8") as fh:
+    with open(ctx.output("table", prefix + "music.csv"), "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
-    ctx.write_json("metadata", "generation.json", {
+    ctx.write_json("metadata", prefix + "generation.json", {
         "model": label, "repo": repo, "family": family, "parameters": params_b, "licence": licence,
         "prompt": prompt, "prompt_sent": text_prompt, "lyrics": lyrics if family in SONG_FAMILIES else "",
         "vocal_language": language if family == "acestep" else "", "bpm": bpm, "key": key, "negative": negative,
@@ -1319,9 +1724,18 @@ def compose(ctx, p, status, hb):
         shutil.rmtree(work, ignore_errors=True)
     except Exception:
         pass
+    if lib is not None:
+        try:
+            gone = lib.forget_from_view()
+            lib.trim()
+            lib.save()
+            if gone:
+                ctx.log("Takes library: %d take%s deleted from the list removed from this worker." % (gone, "" if gone == 1 else "s"))
+        except Exception:
+            pass
     status("done", "All %d take%s are ready: listen, rate and download them." % (len(rows), "s" * (len(rows) > 1)), 100,
            current=len(rows), total=count)
-    return {"takes": len(rows), "model": label, "device": info["where"], "seconds": seconds}
+    return {"takes": len(rows), "model": label, "device": info["where"], "seconds": seconds, "_lib": lib}
 
 
 def send_live(ctx, row, wav_path, mp3_path, count):
@@ -1339,6 +1753,7 @@ def send_live(ctx, row, wav_path, mp3_path, count):
     piece = 45000                      # EsaSim refuses telemetry items over 60 KB
     parts = max(1, (len(b64) + piece - 1) // piece)
     meta = {k: row[k] for k in ("take", "file", "model", "seed", "seconds", "device")}
+    meta.update({k: row[k] for k in ("track", "bpm", "key") if row.get(k) not in (None, "")})
     meta["prompt"] = str(row.get("prompt") or "")[:300]
     for k in range(parts):
         d = {"file": row["file"], "part": k, "parts": parts, "b64": b64[k * piece:(k + 1) * piece], "mime": mime,

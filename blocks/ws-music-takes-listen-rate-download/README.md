@@ -1,12 +1,14 @@
 # Music takes · listen, rate, download
 
-A track list of music takes: one row each with play, a waveform with a moving playback cursor (click or drag to seek), 1–5 stars and MP3/WAV downloads; zip of all or best-rated takes, ratings CSV and 
+Every take of every run as a track list (newest first): play with waveform and cursor, details, rename, 1-5 stars, MP3/WAV download, delete or clear
+
+Takes stay in the list across runs (newest run first, each row tagged with its run) until you delete them (bin icon, or the Delete key) or press Clear twice. Deleting only removes the take from this list: the files stay in the run's results. The (i) icon shows the prompt and the settings of the take (model, length, tempo, key, seed, device, quantization, time to make) with Copy prompt; the pencil (or a double-click on the name) renames it, and downloads use that name. Play shows a spinner while the audio loads; a click during loading plays it as soon as it is ready.
 
 An [EsaSim](https://esacode.com/) blueprint block: a view that draws in the browser, in JavaScript (`frontend.js`, `function render(ctx)`).
 
 | | |
 |---|---|
-| Block | `ws-music-takes-listen-rate-download` · version 2 |
+| Block | `ws-music-takes-listen-rate-download` · version 15 |
 | Workspace | Gianluca De Novi's workspace |
 | Author | Gianluca De Novi |
 
@@ -14,17 +16,17 @@ An [EsaSim](https://esacode.com/) blueprint block: a view that draws in the brow
 
 | Port | Type | Description |
 |---|---|---|
-| `music` Music (WAV) | Files (wav, flac, ogg) | Several connections. |
-| `mp3` MP3 copies | Files (mp3) | Several connections. Optional. |
-| `table` Takes table | Table (csv) | music.csv: model, seed, length, prompt of each take Several connections. Optional. |
-| `live` Live takes | Stream | The Text to music block's live telemetry: each take, whole, as soon as it is made (channel music_clip) Several connections. Optional. |
+| `music` Music | Files (wav, flac, ogg) | Several connections. |
+| `mp3` MP3 | Files (mp3) | Several connections. Optional. |
+| `table` Takes table | Table (csv) | Several connections. Optional. |
+| `live` Live takes | Stream | Several connections. Optional. |
 
 ## Settings
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `autoplay` Play the first take by itself | bool | `false` |  |
-| `volume` Volume (%) | number | `80` |  |
+| `autoplay` Autoplay | bool | `false` |  |
+| `volume` Volume | number | `80` |  |
 
 ## Use it in EsaSim
 

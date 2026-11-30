@@ -14,6 +14,13 @@
             "in": "repo"
         },
         {
+            "path": "covers/d737df32-e14f-454d-af99-58db56a50c0e.png",
+            "size": 418031,
+            "sha256": "84cd3b5e9c907cbfe731b174a5236eadd8394e92ef174ab0774c7fbce6c4cc36",
+            "zip": "assets/covers/d737df32-e14f-454d-af99-58db56a50c0e.png",
+            "in": "repo"
+        },
+        {
             "path": "textures/esacode-logo.png",
             "size": 25614,
             "sha256": "5165bee68f3a011323761eb87cfae64a9f5076c092c6f27f2627a1a1820c1091",
@@ -21,5 +28,5 @@
             "in": "repo"
         }
     ],
-    "saved": "2026-11-30T08:14:53+00:00"
+    "saved": "2026-11-30T10:14:50+00:00"
 }

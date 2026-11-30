@@ -3,15 +3,15 @@
     "version": "1",
     "name": "Music takes · listen, rate, download",
     "category": "Visualizers",
-    "icon": "chart",
+    "icon": "waveform",
     "side": "frontend",
     "customizable": true,
-    "summary": "A track list of music takes: one row each with play, a waveform with a moving playback cursor (click or drag to seek), 1–5 stars and MP3/WAV downloads; zip of all or best-rated takes, ratings CSV and ",
-    "help": "",
+    "summary": "Every take of every run as a track list (newest first): play with waveform and cursor, details, rename, 1-5 stars, MP3/WAV download, delete or clear",
+    "help": "Takes stay in the list across runs (newest run first, each row tagged with its run) until you delete them (bin icon, or the Delete key) or press Clear twice. Deleting only removes the take from this list: the files stay in the run's results. The (i) icon shows the prompt and the settings of the take (model, length, tempo, key, seed, device, quantization, time to make) with Copy prompt; the pencil (or a double-click on the name) renames it, and downloads use that name. Play shows a spinner while the audio loads; a click during loading plays it as soon as it is ready.",
     "inputs": [
         {
             "id": "music",
-            "label": "Music (WAV)",
+            "label": "Music",
             "type": "files",
             "many": true,
             "formats": [
@@ -22,7 +22,7 @@
         },
         {
             "id": "mp3",
-            "label": "MP3 copies",
+            "label": "MP3",
             "type": "files",
             "many": true,
             "optional": true,
@@ -38,29 +38,27 @@
             "optional": true,
             "formats": [
                 "csv"
-            ],
-            "help": "music.csv: model, seed, length, prompt of each take"
+            ]
         },
         {
             "id": "live",
             "label": "Live takes",
             "type": "stream",
             "many": true,
-            "optional": true,
-            "help": "The Text to music block's live telemetry: each take, whole, as soon as it is made (channel music_clip)"
+            "optional": true
         }
     ],
     "outputs": [],
     "params": [
         {
             "key": "autoplay",
-            "label": "Play the first take by itself",
+            "label": "Autoplay",
             "type": "bool",
             "default": false
         },
         {
             "key": "volume",
-            "label": "Volume (%)",
+            "label": "Volume",
             "type": "number",
             "default": 80,
             "min": 0,
@@ -73,6 +71,6 @@
         "resize": "both"
     },
     "esasim": {
-        "version": 2
+        "version": 15
     }
 }

@@ -1,5 +1,5 @@
 // ── EsaSim block ──────────────────────────────────────────────────────
-// Music Studio (ws-music-studio) · version 16 · view, JavaScript: function render(ctx)
+// Music Studio (ws-music-studio) · version 24 · view, JavaScript: function render(ctx)
 // A three-step music studio: a gear for the model, GPU/CPU and quantization; 1 describe what you want to hear, 2 tempo, key, length and lyrics, 3 how many variations, then Compose: starts a run of the T
 // Workspace: Gianluca De Novi's workspace · Author: Gianluca De Novi
 // Saved: 2026-11-30
@@ -62,7 +62,27 @@ function render(ctx) {
   if (QUANTS.indexOf(st.quant) < 0) st.quant = QUANTS[0];
   if (DEVICES.indexOf(st.device) < 0) st.device = DEVICES[0];
   var page = (ctx.state && ctx.state.page) || 1, gear = false, busy = false, msg = '';
-  function persist(sync) { if (ctx.saveState) ctx.saveState({ settings: st, page: page === 'run' ? 'run' : page }, !!sync); }
+  var askSession = !!(ctx.state && ctx.state.askSession), sentJob = null, sentAt = 0;
+  function persist(sync) { if (ctx.saveState) ctx.saveState({ settings: st, page: page === 'run' ? 'run' : page, askSession: askSession }, !!sync); }
+  function statusItems() {
+    var items = [];
+    ((ctx.input('status') || {}).stream || []).forEach(function (it) { if (it.channel === 'studio_status' && it.data && typeof it.data === 'object') items.push(it.data); });
+    return items;
+  }
+  function sessionState() {                    // 'ready': the open session waits for the next song
+    if (!(ctx.run && ctx.run.active)) return null;
+    var items = statusItems(), last = items.length ? items[items.length - 1] : null;
+    if (!last || !last.session) return 'busy';
+    if (sentJob && last.job !== sentJob && Date.now() - sentAt < 90000) return 'busy';
+    return last.phase === 'idle' ? 'ready' : 'busy';
+  }
+  function isActive() { return !!(busy || (ctx.run && ctx.run.active && sessionState() !== 'ready')); }
+  function keepOpen() {                        // the run Compose started stays open for the next songs
+    if (!askSession || !ctx.send || !(ctx.run && ctx.run.active)) return;
+    try {
+      Promise.resolve(ctx.send('ttm_session', { on: true })).then(function () { askSession = false; persist(); }, function () {});
+    } catch (e) {}
+  }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function cur() { return BY[st.model]; }
   function fam() { var m = cur(); return m.fam === 'other' ? ({ 'MusicGen': 'musicgen', 'MusicGen Melody': 'melody', 'Stable Audio': 'stable', 'ACE-Step 1.5': 'acestep', 'MiniMax Music 3': 'minimax' })[st.custom_family] || 'musicgen' : m.fam; }
@@ -100,6 +120,7 @@ function render(ctx) {
     + '.st-top{position:relative;z-index:1;display:flex;align-items:center;gap:10px;padding:14px 16px 0;min-height:58px}'
     + '.st-logo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);height:min(46%,340px);width:auto;opacity:.13;pointer-events:none;z-index:0;display:none}'
     + '.st-page{position:relative;z-index:1}'
+    + '.st-ring{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:0;transition:opacity .5s}'
     + '.st-eq{flex:1;min-height:120px;display:flex;align-items:center;justify-content:center;gap:5px;position:relative;padding:10px 0}'
     + '.st-eq i{display:block;width:7px;height:12%;border-radius:4px;background:linear-gradient(180deg,#fff,rgba(255,255,255,.35));box-shadow:0 0 14px rgba(255,255,255,.35);animation:st-eq 1s ease-in-out infinite alternate}'
     + '@keyframes st-eq{0%{height:10%}50%{height:62%}100%{height:24%}}'
@@ -166,6 +187,25 @@ function render(ctx) {
     + '.st-mdesc{font-size:12.5px;color:#4d3f70;border-left:3px solid #6a44d8;padding:6px 10px;background:#faf6ff;border-radius:6px}'
     + '.st details summary{cursor:pointer;font-weight:700;font-size:13px;color:#2a1b5c}.st-adv{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:10px}'
     + '.st-f{display:flex;flex-direction:column;gap:4px}.st-f>span{font-size:11.5px;font-weight:700;color:#6a5a8c}'
+    // dark mode: EsaSim's dark tones instead of white (white text on the gradient stays)
+    + '.st.dk{background:radial-gradient(85% 75% at 0% 100%,#5a2f78 0%,#4a2a6e 30%,rgba(74,42,110,0) 70%),radial-gradient(80% 70% at 100% 100%,#c2414f 0%,#b84a62 30%,rgba(184,74,98,0) 72%),radial-gradient(90% 70% at 100% 0%,#1a1080 0%,rgba(26,16,128,0) 70%),linear-gradient(160deg,#3f2a7a 0%,#53368a 35%,#6e4a8e 62%,#7a4a6e 100%)}'
+    + '.st.dk .st-glass{background:color-mix(in srgb,var(--panel,#1d1e26) 90%,transparent);border-color:var(--line,#2e2f3a);box-shadow:0 10px 40px rgba(0,0,0,.35)}'
+    + '.st.dk .st-box textarea{color:var(--ink,#e7e5ef)}.st.dk .st-box textarea::placeholder{color:var(--ink-3,#8d8a9e)}'
+    + '.st.dk .st-chip,.st.dk .st-back,.st.dk .st-count{background:color-mix(in srgb,var(--panel,#1d1e26) 80%,transparent);border-color:var(--line,#2e2f3a);color:var(--ink,#e7e5ef)}'
+    + '.st.dk .st-chip:hover,.st.dk .st-back:hover,.st.dk .st-count:hover{background:var(--panel-2,#252632)}'
+    + '.st.dk .st-chip.on,.st.dk .st-count.on{background:#6a44d8;border-color:#6a44d8;color:#fff}'
+    + '.st.dk .st-lab,.st.dk .st-hint,.st.dk .st-f>span{color:var(--ink-3,#8d8a9e)}'
+    + '.st.dk .st-big,.st.dk input.st-lenin[type=text]{color:var(--ink,#e7e5ef)}.st.dk input.st-lenin[type=text]{border-bottom-color:rgba(255,255,255,.25)}'
+    + '.st.dk select,.st.dk input[type=text],.st.dk input[type=number],.st.dk .st-ta{background:var(--panel-2,#252632);border-color:var(--line,#2e2f3a);color:var(--ink,#e7e5ef)}'
+    + '.st.dk .st-hint-w{background:color-mix(in srgb,var(--panel,#1d1e26) 85%,transparent);border-color:var(--line,#2e2f3a);color:var(--ink,#e7e5ef)}'
+    + '.st.dk .st-msg{background:var(--panel,#1d1e26);color:#ff9fb0}.st.dk .st-prog{background:rgba(255,255,255,.12)}'
+    + '.st.dk .st-ev{color:var(--ink-2,#b9b6c8)}.st.dk .st-tag{background:rgba(140,110,240,.22);color:#d6c9ff}'
+    + '.st.dk .st-drawer{background:color-mix(in srgb,var(--panel,#1d1e26) 96%,transparent);color:var(--ink,#e7e5ef)}.st.dk .st-dh{border-bottom-color:var(--line,#2e2f3a)}'
+    + '.st.dk .st-seg{background:var(--panel-2,#252632)}.st.dk .st-seg button{color:var(--ink-2,#b9b6c8)}.st.dk .st-seg button.on{background:var(--panel,#1d1e26);color:var(--ink,#e7e5ef);box-shadow:0 1px 4px rgba(0,0,0,.4)}'
+    + '.st.dk .st-mchip{background:var(--panel-2,#252632);color:var(--ink-2,#b9b6c8)}.st.dk .st-mdesc{background:var(--panel-2,#252632);color:var(--ink-2,#b9b6c8)}'
+    + '.st.dk [data-o="pct"]{color:var(--ink,#e7e5ef)!important}'
+    + '.st.dk details summary{color:var(--ink,#e7e5ef)}.st.dk .st-glass{color:var(--ink,#e7e5ef)}'
+    + '.st.dk input.st-lenin[type=text]{background:transparent;border:0;border-bottom:2px dashed rgba(255,255,255,.25);border-radius:0}'
     + '.st-done{margin:12px 18px 18px;border:0;border-radius:12px;padding:12px;font:700 14px system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;color:#fff;cursor:pointer;background:linear-gradient(135deg,#5b3ce0,#e0567a)}'
     + '</style>';
 
@@ -366,25 +406,40 @@ function render(ctx) {
   function say(t) { msg = t; o('msg').textContent = t; o('msg').style.display = t ? '' : 'none'; }
   function start() {
     if (busy) return;
-    if (ctx.run && ctx.run.active) { say('Run #' + ctx.run.id + ' is still going: a new one can start when it ends (or stop it from its run page).'); show('run'); return; }
+    var inSession = ctx.run && ctx.run.active;
+    if (inSession && sessionState() !== 'ready') { say('A song is still being composed: the next one can start when it is ready (or stop the run from its run page).'); show('run'); return; }
     if (!String(st.prompt || '').trim()) { show(1); return; }
     if (cur().fam === 'other' && !String(st.model_id || '').trim()) { setGear(true); o('adv').open = true; say('Other model: write its Hugging Face id in the settings.'); return; }
-    clampLen(); say(''); busy = true; page = 'run'; persist(true);
+    clampLen(); say(''); busy = true; page = 'run';
     lastAsked = { model: cur().fam === 'other' ? st.model_id : cur().name, quant: qbits(), device: st.device, seconds: effLen(), count: nCount() };
+    if (inSession) {                           // the open session composes it: no new run, the views stay as they are
+      var id = 'c' + Date.now(); sentJob = id; sentAt = Date.now(); persist();
+      show('run');
+      Promise.resolve(ctx.send('ttm_compose', { id: id, params: params()[NODE] })).then(function () { busy = false; refresh(); },
+        function (e) { busy = false; sentJob = null; say(e && e.message ? e.message : 'Could not send the song to the session.'); show(3); });
+      return;
+    }
+    askSession = true; persist(true);
     show('run');
-    ctx.run({ params: params() }).then(function () { busy = false; refresh(); }, function (e) { busy = false; say(e && e.message ? e.message : 'Could not start the run.'); show(3); });
+    ctx.run({ params: params() }).then(function () { busy = false; keepOpen(); refresh(); }, function (e) { busy = false; askSession = false; persist(); say(e && e.message ? e.message : 'Could not start the run.'); show(3); });
   }
   var lastAsked = (ctx.state && ctx.state.asked) || null;
-  o('again').onclick = function () { if (ctx.run && ctx.run.active) return; show(1); };
+  o('again').onclick = function () {
+    if (isActive()) return;
+    st.prompt = ''; st.lyrics = ''; st.bpm = 0; st.key = 'Auto';     // a new track starts from a clean description
+    pr.value = ''; grow(); syncGo1(); syncIdeas(); persist();
+    show(1);
+  };
   o('runbadge').onclick = function () { show('run'); };
 
   function refresh() {
-    var active = !!(busy || (ctx.run && ctx.run.active));
-    var items = [];
-    ((ctx.input('status') || {}).stream || []).forEach(function (it) { if (it.channel === 'studio_status' && it.data && typeof it.data === 'object') items.push(it.data); });
+    keepOpen();
+    var active = isActive();
+    var items = statusItems();
     var last = items.length ? items[items.length - 1] : null;
+    var ready = sessionState() === 'ready';
     var failed = !active && ctx.run && ['failed', 'canceled', 'lost'].indexOf(ctx.run.status) >= 0;
-    var done = !active && ctx.run && ctx.run.status === 'succeeded';
+    var done = !active && ctx.run && (ctx.run.status === 'succeeded' || ready);
     var pct = done ? 100 : last ? (+last.percent || 0) : 0;
     o('runbadge').style.display = active && page !== 'run' ? '' : 'none';
     o('runbadge').textContent = active && ctx.run && ctx.run.id ? '● Run #' + ctx.run.id + ' · ' + Math.round(pct) + '%' : '● composing';
@@ -394,9 +449,9 @@ function render(ctx) {
     o('pulse').style.display = active ? '' : 'none';
     o('eq').classList.toggle('idle', !active);
     var phase = last && last.phase === 'installing' ? 'Installing the runtime' : last && last.phase === 'loading' ? 'Loading the model' : 'Composing';
-    o('rkick').textContent = ctx.run && ctx.run.id ? 'Run #' + ctx.run.id + (ctx.run.status ? ' · ' + ctx.run.status : '') : 'Starting';
+    o('rkick').textContent = ctx.run && ctx.run.id ? (last && last.session ? 'Session #' + ctx.run.id + (ready ? ' · ready for the next song' : ' · composing') : 'Run #' + ctx.run.id + (ctx.run.status ? ' · ' + ctx.run.status : '')) : 'Starting';
     o('rphase').textContent = failed ? 'Run ' + ctx.run.status : done ? 'Done ✓' : active ? phase + '…' : 'Ready';
-    o('rdetail').textContent = failed ? (last && last.phase === 'failed' ? last.message : 'Open the run log for the details.') : done ? 'Listen to the takes, rate them, keep the best.' : last ? last.message : (active ? 'Waiting for a worker…' : '');
+    o('rdetail').textContent = failed ? (last && last.phase === 'failed' ? last.message : 'Open the run log for the details.') : ready ? 'Listen to the takes, rate them, keep the best. New soundtrack composes the next song in this session, without reloading anything.' : done ? 'Listen to the takes, rate them, keep the best.' : last ? last.message : (active ? 'Waiting for a worker…' : '');
     o('bar').style.width = Math.round(pct) + '%'; o('pct').textContent = Math.round(pct) + '%';
     // what the running run really uses, from its own messages (it may have been started elsewhere)
     var withModel = items.filter(function (d) { return d.model; }).pop();
@@ -413,21 +468,73 @@ function render(ctx) {
     items.forEach(function (d) { if (d.message && !d.heartbeat && d.phase !== 'generating' && !seen[d.message]) { seen[d.message] = 1; ev.push(d.message); } });
     o('events').replaceChildren.apply(o('events'), ev.slice(-6).reverse().map(function (t) { var x = document.createElement('div'); x.textContent = '• ' + t; return x; }));
   }
-  ctx.on('update', refresh);
-  ctx.on('run', function () { if (ctx.run && ctx.run.active && page !== 'run') show('run'); else refresh(); });
+  function theme() { var s = ctx.el.querySelector('.st'); if (s) s.classList.toggle('dk', ctx.theme === 'dark'); }
+  theme();
+  ctx.on('update', function () { theme(); refresh(); });
+  try { ctx.on('theme', theme); } catch (e) {}
+  setInterval(theme, 1500);                    // the mode can change while the view is open
+  ctx.on('run', function () { keepOpen(); if (ctx.run && ctx.run.active && page !== 'run' && isActive()) show('run'); else refresh(); });
   ctx.el.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && gear) setGear(false);
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); start(); }
   });
 
-  (function () {                          // the equalizer of the run screen: bars with their own speeds, and a few notes
-    var eq = o('eq'), html = '';
-    for (var i = 0; i < 36; i++) {
-      var d = (0.55 + ((i * 37) % 11) / 10).toFixed(2), dl = (-((i * 53) % 17) / 10).toFixed(2);
-      html += '<i style="animation-duration:' + d + 's;animation-delay:' + dl + 's"></i>';
+  (function () {                          // wavy rings around the logo: fast while the model composes, with the music while a take plays
+    var st = ctx.el.querySelector('.st'), lg = o('logo'), cv = document.createElement('canvas');
+    cv.className = 'st-ring'; st.insertBefore(cv, lg.nextSibling); cv.style.opacity = '1';
+    var g = cv.getContext('2d'), raf = 0, lastF = 0, lastT = performance.now(), energy = 0, ph = [0, 0, 0], sm = [0, 0, 0];
+    var lvl = { at: 0, b: [0, 0, 0], l: 0 };
+    try {
+      ctx.on('peer', function (topic, d) {     // levels of the take playing in the takes view
+        if (topic !== 'ttm-level' || !d) return;
+        lvl.at = d.stop ? 0 : performance.now(); lvl.b = d.b || [0, 0, 0]; lvl.l = +d.l || 0; kick();
+      });
+    } catch (e) {}
+    function composing() { return page === 'run' && !o('eq').classList.contains('idle'); }
+    function playing() { return performance.now() - lvl.at < 400; }
+    function draw(gen, mus) {
+      var b = st.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, W = Math.round(b.width * dpr), H = Math.round(b.height * dpr);
+      if (!W || !H) return;
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+      g.clearRect(0, 0, W, H);
+      var lb = lg.style.display === 'block' ? lg.getBoundingClientRect() : null;
+      if (lb && (!lb.width || !lb.height)) lb = null;
+      var cx = (lb ? lb.left + lb.width / 2 - b.left : b.width / 2) * dpr, cy = (lb ? lb.top + lb.height / 2 - b.top : b.height / 2) * dpr;
+      var R = (lb ? Math.max(lb.width, lb.height) / 2 * 1.08 + 16 : Math.min(b.width, b.height) * 0.24) * dpr, e = energy;
+      var cols = ['255,255,255', '255,186,214', '196,176,255'];
+      for (var k = 2; k >= 0; k--) {
+        var amp = (mus ? 3 + 46 * sm[k] : 4 + 18 * e) * dpr, rk = R + k * 11 * dpr + (mus ? 14 * sm[0] * dpr : 0), p = ph[k];
+        g.beginPath();
+        for (var i = 0; i <= 200; i++) {
+          var a = i / 200 * Math.PI * 2;
+          var w = Math.sin(a * (5 + k) + p) * 0.55 + Math.sin(a * (9 + 2 * k) - p * 1.4) * 0.3 + Math.sin(a * 3 + p * 0.45 + k * 2) * 0.15;
+          var r = rk + w * amp, x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+          if (i) g.lineTo(x, y); else g.moveTo(x, y);
+        }
+        g.closePath();
+        g.strokeStyle = 'rgba(' + cols[k] + ',' + (((k ? 0.45 : 0.85) * e)).toFixed(3) + ')';
+        g.lineWidth = (k ? 1.6 : 2.6) * dpr;
+        g.shadowColor = 'rgba(255,255,255,.55)'; g.shadowBlur = (k ? 6 : 16) * dpr * e;
+        g.stroke();
+      }
     }
-    ['♪', '♫', '♪', '♬'].forEach(function (n, j) { html += '<b style="left:' + (18 + j * 21) + '%;animation-delay:' + (j * 1.1) + 's">' + n + '</b>'; });
-    eq.innerHTML = html;
+    function frame(now) {
+      raf = 0;
+      if (!cv.isConnected) return;
+      var dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+      var gen = composing(), mus = !gen && playing();
+      for (var k = 0; k < 3; k++) { var tg = mus ? (+lvl.b[k] || 0) : 0; sm[k] += (tg - sm[k]) * (tg > sm[k] ? 0.55 : 0.15); }
+      var want = gen ? 1 : mus ? 0.45 + 0.55 * Math.min(1, lvl.l * 2.5) : 0;
+      energy += (want - energy) * (want > energy ? 0.08 : 0.05);
+      var speed = gen ? 3.4 : mus ? 1 + 6 * lvl.l : 1.5;
+      for (k = 0; k < 3; k++) ph[k] += dt * speed * (1 + k * 0.3);
+      if (energy > 0.01) { if (now - lastF > 30) { lastF = now; draw(gen, mus); } }
+      else { energy = 0; g.clearRect(0, 0, cv.width, cv.height); }
+      if (gen || mus || energy > 0) raf = requestAnimationFrame(frame);
+    }
+    function kick() { if (!raf) { lastT = performance.now(); raf = requestAnimationFrame(frame); } }
+    setInterval(kick, 400);                  // follows the start and the end of a run
+    kick();
   })();
   try {                                   // the EsaSim logo, from the project's assets
     var lg = ctx.assets && ctx.assets.find(['textures/esacode-logo.png', 'esacode-logo.png']);

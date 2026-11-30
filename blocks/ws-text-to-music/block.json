@@ -269,6 +269,6 @@
         "psutil"
     ],
     "esasim": {
-        "version": 44
+        "version": 50
     }
 }
