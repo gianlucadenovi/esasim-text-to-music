@@ -1,0 +1,42 @@
+{
+    "id": "ws-music-studio",
+    "version": "1",
+    "name": "Music Studio",
+    "category": "Visualizers",
+    "icon": "sparkles",
+    "side": "frontend",
+    "customizable": true,
+    "summary": "Describe a soundtrack, pick a model from a dropdown (small to large, MiniMax Music 3 included), type the length and the number of variations, and press Compose: starts a run of the Text to music block",
+    "help": "Wire the Text to music block's live telemetry into Status. The view writes its settings into the block named in Text to music block (node id, default music) for that run only. Length accepts 90, 1:30 or 2m 30s.",
+    "inputs": [
+        {
+            "id": "status",
+            "label": "Live progress",
+            "type": "stream",
+            "many": true,
+            "optional": true,
+            "help": "The Text to music block's live telemetry (channel studio_status)"
+        }
+    ],
+    "outputs": [],
+    "params": [
+        {
+            "key": "music_node",
+            "label": "Text to music block",
+            "type": "text",
+            "default": "music",
+            "help": "The node id of the Text to music block that Compose fills"
+        }
+    ],
+    "view": {
+        "w": 6,
+        "h": 7,
+        "resize": "both"
+    },
+    "permissions": [
+        "run"
+    ],
+    "esasim": {
+        "version": 9
+    }
+}

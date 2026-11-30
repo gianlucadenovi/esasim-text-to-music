@@ -1,0 +1,274 @@
+{
+    "id": "ws-text-to-music",
+    "version": "1",
+    "name": "Text to music",
+    "category": "AI",
+    "icon": "waveform",
+    "side": "backend",
+    "customizable": true,
+    "summary": "Compose N seeded music takes from one prompt with open Hugging Face models, small to large: MusicGen (300M–3.3B), Stable Audio Open, ACE-Step 1.5 XL and MiniMax Music 3 (songs with lyrics), on an NVID",
+    "help": "Describe the music (genre, mood, instruments, tempo), choose a model, the length and how many variations, and press Run (or Compose in the Music Studio). Each variation uses the next seed and becomes a WAV with an MP3 copy, plus music.csv and generation.json. Models, small to large: MusicGen Small/Stereo Small (300M, CPU OK), Medium/Stereo Medium/Melody (1.5B), Large/Stereo Large (3.3B) — up to 30 s, CC-BY-NC-4.0; Stable Audio Open 1.0 (gated: accept its licence and save a Hugging Face token) — up to 47 s; ACE-Step 1.5 XL Turbo / SFT (4B) — songs with lyrics, 10 s to 10 min, MIT; MiniMax Music 3 (11B) — songs with lyrics up to 5 min, best on a 24 GB GPU, also on the CPU (slow; use 8-bit: about 11 GB), MiniMax-Music3 Community License. Quantization (8-bit or 4-bit weights, torchao, installed once per worker) shrinks the large parts of the model at load time so it fits machines with less memory; the audio decoders stay in full precision. The first run on a worker installs diffusers and transformers 5 into a folder of their own (the worker's shared Python is not changed) and downloads the model.",
+    "inputs": [],
+    "outputs": [
+        {
+            "id": "music",
+            "label": "Music (WAV)",
+            "type": "files",
+            "formats": [
+                "wav"
+            ],
+            "help": "music_01_<model>_seed<n>.wav … one per variation, 16-bit PCM"
+        },
+        {
+            "id": "mp3",
+            "label": "MP3 copies",
+            "type": "files",
+            "formats": [
+                "mp3"
+            ]
+        },
+        {
+            "id": "table",
+            "label": "Takes",
+            "type": "table",
+            "formats": [
+                "csv"
+            ],
+            "help": "music.csv: take, file, mp3, model, repo, parameters, seed, seconds, rate, channels, steps, guidance, bpm, key, lyrics, made_in_s, device, quantization, prompt"
+        },
+        {
+            "id": "metadata",
+            "label": "Manifest",
+            "type": "files",
+            "formats": [
+                "json"
+            ],
+            "help": "generation.json: model, licence, settings, seeds, quantization, runtime versions"
+        }
+    ],
+    "params": [
+        {
+            "key": "prompt",
+            "label": "Music description",
+            "type": "textarea",
+            "default": "Epic cinematic orchestral soundtrack, soaring strings and French horns, steady timpani pulse, choir swelling into a triumphant climax, heroic and hopeful",
+            "help": "Genre, mood, instruments, tempo, how it evolves. Works best in English"
+        },
+        {
+            "key": "model",
+            "label": "Model",
+            "type": "select",
+            "default": "MusicGen Small · 300M · mono · fast, CPU OK",
+            "options": [
+                "MusicGen Small · 300M · mono · fast, CPU OK",
+                "MusicGen Stereo Small · 300M · stereo · CPU OK",
+                "MusicGen Medium · 1.5B · mono",
+                "MusicGen Stereo Medium · 1.5B · stereo",
+                "MusicGen Melody · 1.5B · mono",
+                "MusicGen Large · 3.3B · mono (GPU 10 GB)",
+                "MusicGen Stereo Large · 3.3B · stereo (GPU 10 GB)",
+                "Stable Audio Open 1.0 · 1.1B · stereo 44 kHz, 47 s (token)",
+                "ACE-Step 1.5 XL Turbo · 4B · songs with lyrics, 8 steps (GPU)",
+                "ACE-Step 1.5 XL SFT · 4B · best quality, 50 steps (GPU)",
+                "MiniMax Music 3 · 11B · songs with lyrics, 5 min (GPU 24 GB)",
+                "Other Hugging Face model (below)"
+            ],
+            "help": "Small to large. MusicGen: instrumental, up to 30 s, non-commercial. Stable Audio Open: up to 47 s, gated. ACE-Step 1.5: songs up to 10 min, MIT. MiniMax Music 3: songs up to 5 min, best on a 24 GB GPU, CPU works (slow)"
+        },
+        {
+            "key": "model_id",
+            "label": "Other model",
+            "type": "text",
+            "default": "",
+            "help": "With Model: Other: a Hugging Face id (owner/name) of the family below"
+        },
+        {
+            "key": "custom_family",
+            "label": "Other model's family",
+            "type": "select",
+            "default": "MusicGen",
+            "options": [
+                "MusicGen",
+                "MusicGen Melody",
+                "Stable Audio",
+                "ACE-Step 1.5",
+                "MiniMax Music 3"
+            ]
+        },
+        {
+            "key": "count",
+            "label": "Variations",
+            "type": "number",
+            "default": 4,
+            "min": 1,
+            "max": 50,
+            "help": "How many takes: take k uses seed First seed + k − 1"
+        },
+        {
+            "key": "seconds",
+            "label": "Length of the soundtrack (seconds)",
+            "type": "number",
+            "default": 15,
+            "min": 0,
+            "max": 600,
+            "help": "0: 15 s (songs 30 s). Capped at 30 s for MusicGen, 47 s for Stable Audio, 5 min for MiniMax Music 3, 10 min for ACE-Step (songs at least 10 s)"
+        },
+        {
+            "key": "seed",
+            "label": "First seed (0 = random)",
+            "type": "number",
+            "default": 1,
+            "min": 0,
+            "max": 2147483647
+        },
+        {
+            "key": "bpm",
+            "label": "Tempo (BPM, 0 = free)",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 300,
+            "help": "ACE-Step takes it as a setting; for the others it is added to the prompt"
+        },
+        {
+            "key": "key",
+            "label": "Key",
+            "type": "select",
+            "default": "Auto",
+            "options": [
+                "Auto",
+                "C major",
+                "G major",
+                "D major",
+                "A major",
+                "E major",
+                "F major",
+                "B♭ major",
+                "E♭ major",
+                "A minor",
+                "E minor",
+                "B minor",
+                "D minor",
+                "G minor",
+                "C minor",
+                "F♯ minor"
+            ],
+            "help": "ACE-Step takes it as a setting; for the others it is added to the prompt"
+        },
+        {
+            "key": "lyrics",
+            "label": "Lyrics (ACE-Step, MiniMax Music 3)",
+            "type": "textarea",
+            "default": "",
+            "help": "Sections in brackets on their own lines: [verse], [chorus], [bridge]. Empty: instrumental"
+        },
+        {
+            "key": "language",
+            "label": "Vocal language (ACE-Step)",
+            "type": "select",
+            "default": "en",
+            "options": [
+                "en",
+                "it",
+                "fr",
+                "es",
+                "de",
+                "pt",
+                "ja",
+                "zh",
+                "ko",
+                "ru"
+            ],
+            "help": "MiniMax Music 3 reads the language from the lyrics"
+        },
+        {
+            "key": "steps",
+            "label": "Steps (0 = model's own)",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 200,
+            "help": "Stable Audio and ACE-Step only. 0: Stable Audio 100 (50 on a CPU), ACE-Step Turbo 8, SFT 50"
+        },
+        {
+            "key": "guidance",
+            "label": "Guidance (0 = model's own)",
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 20,
+            "help": "How closely to follow the prompt. 0: MusicGen 3, Stable Audio 7, ACE-Step SFT 7 (Turbo and MiniMax ignore it)"
+        },
+        {
+            "key": "negative",
+            "label": "Negative prompt (Stable Audio)",
+            "type": "text",
+            "default": "low quality, distorted, noise"
+        },
+        {
+            "key": "device",
+            "label": "Run on",
+            "type": "select",
+            "default": "Auto (GPU if present)",
+            "options": [
+                "Auto (GPU if present)",
+                "NVIDIA GPU",
+                "CPU"
+            ],
+            "help": "Auto: any worker, its NVIDIA GPU if PyTorch sees one, else the CPU. NVIDIA GPU: only workers with one (stops with the reason if it cannot be used). CPU: never the GPU"
+        },
+        {
+            "key": "quant",
+            "label": "Quantization",
+            "type": "select",
+            "default": "None (full precision)",
+            "options": [
+                "None (full precision)",
+                "8-bit (about half the memory)",
+                "4-bit (about a third, experimental)"
+            ],
+            "help": "8- or 4-bit weights for the large parts of the model, applied when it loads, for machines with less memory. Audio decoders stay full precision. 4-bit falls back to 8-bit where unavailable"
+        },
+        {
+            "key": "stream_live",
+            "label": "Send each take live as it is made",
+            "type": "bool",
+            "default": true,
+            "help": "The takes view plays each take while the next one is composed"
+        },
+        {
+            "key": "token",
+            "label": "Hugging Face token",
+            "type": "secret",
+            "default": "",
+            "help": "Empty: the token in the profile of whoever runs the flow. Needed for Stable Audio Open (gated)"
+        }
+    ],
+    "hardware": [
+        "cpu",
+        "nvidia"
+    ],
+    "hardware_by": {
+        "param": "device",
+        "map": {
+            "Auto (GPU if present)": [
+                "cpu"
+            ],
+            "CPU": [
+                "cpu"
+            ],
+            "NVIDIA GPU": [
+                "nvidia"
+            ]
+        }
+    },
+    "packages": [
+        "torch[cuda]",
+        "numpy",
+        "soundfile>=0.12",
+        "psutil"
+    ],
+    "esasim": {
+        "version": 23
+    }
+}

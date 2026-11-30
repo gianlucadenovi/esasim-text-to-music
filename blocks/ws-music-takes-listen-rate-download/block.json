@@ -1,0 +1,78 @@
+{
+    "id": "ws-music-takes-listen-rate-download",
+    "version": "1",
+    "name": "Music takes · listen, rate, download",
+    "category": "Visualizers",
+    "icon": "volume",
+    "side": "frontend",
+    "customizable": true,
+    "summary": "One card per music take: waveform (click to seek), play, 1–5 star rating, WAV/MP3 downloads; zip of all or best-rated takes, ratings CSV and a model leaderboard over all runs.",
+    "help": "Wire the Text to music block's Music, MP3 copies and Takes outputs, and its live telemetry into Live takes so each take plays as soon as it is made. Rate with the stars or the keys 1–5 (0 clears) on a focused card; Space plays. Ratings stay with the view across runs; Ratings CSV saves them all.",
+    "inputs": [
+        {
+            "id": "music",
+            "label": "Music (WAV)",
+            "type": "files",
+            "many": true,
+            "formats": [
+                "wav",
+                "flac",
+                "ogg"
+            ]
+        },
+        {
+            "id": "mp3",
+            "label": "MP3 copies",
+            "type": "files",
+            "many": true,
+            "optional": true,
+            "formats": [
+                "mp3"
+            ]
+        },
+        {
+            "id": "table",
+            "label": "Takes table",
+            "type": "table",
+            "many": true,
+            "optional": true,
+            "formats": [
+                "csv"
+            ],
+            "help": "music.csv: model, seed, length, prompt of each take"
+        },
+        {
+            "id": "live",
+            "label": "Live takes",
+            "type": "stream",
+            "many": true,
+            "optional": true,
+            "help": "The Text to music block's live telemetry: each take, whole, as soon as it is made (channel music_clip)"
+        }
+    ],
+    "outputs": [],
+    "params": [
+        {
+            "key": "autoplay",
+            "label": "Play the first take by itself",
+            "type": "bool",
+            "default": false
+        },
+        {
+            "key": "volume",
+            "label": "Volume (%)",
+            "type": "number",
+            "default": 80,
+            "min": 0,
+            "max": 100
+        }
+    ],
+    "view": {
+        "w": 6,
+        "h": 7,
+        "resize": "both"
+    },
+    "esasim": {
+        "version": 1
+    }
+}
