@@ -14,24 +14,24 @@
         {
             "name": "1 · Compose, listen and rate",
             "file": "blueprints/1-compose-listen-and-rate.json",
-            "published_version": 10,
-            "nodes": 5
+            "published_version": 21,
+            "nodes": 3
         }
     ],
     "blocks": [
         {
             "id": "ws-music-studio",
-            "version": 9,
+            "version": 16,
             "name": "Music Studio"
         },
         {
             "id": "ws-text-to-music",
-            "version": 23,
+            "version": 44,
             "name": "Text to music"
         },
         {
             "id": "ws-music-takes-listen-rate-download",
-            "version": 1,
+            "version": 2,
             "name": "Music takes · listen, rate, download"
         }
     ]

@@ -1,5 +1,5 @@
 # ── EsaSim block ──────────────────────────────────────────────────────
-# Text to music (ws-text-to-music) · version 23 · worker block, Python: def run(ctx)
+# Text to music (ws-text-to-music) · version 44 · worker block, Python: def run(ctx)
 # Compose N seeded music takes from one prompt with open Hugging Face models, small to large: MusicGen (300M–3.3B), Stable Audio Open, ACE-Step 1.5 XL and MiniMax Music 3 (songs with lyrics), on an NVID
 # Workspace: Gianluca De Novi's workspace · Author: Gianluca De Novi
 # Saved: 2026-11-30
@@ -125,6 +125,30 @@ def time_left(ctx):
         return None
 
 
+def quiet_stretches(path, min_len=1.5, db=-50.0):
+    """(start, end) in seconds of stretches at least min_len long whose level stays below db dBFS."""
+    import numpy as np
+    import soundfile as sf
+    audio, sr = sf.read(path, dtype="float32", always_2d=True)
+    mono = np.abs(audio).max(axis=1)
+    win = max(1, int(sr * 0.05))
+    n = len(mono) // win
+    if n == 0:
+        return []
+    level = 20 * np.log10(np.sqrt((mono[:n * win].reshape(n, win) ** 2).mean(axis=1)) + 1e-9)
+    out, start = [], None
+    for i, q in enumerate(level < db):
+        if q and start is None:
+            start = i
+        elif not q and start is not None:
+            if (i - start) * win / sr >= min_len:
+                out.append((start * win / sr, i * win / sr))
+            start = None
+    if start is not None and (n - start) * win / sr >= min_len:
+        out.append((start * win / sr, n * win / sr))
+    return out
+
+
 def hm(sec):
     sec = max(0, int(sec))
     return "%d h %02d min" % (sec // 3600, sec % 3600 // 60) if sec >= 3600 else "%d min" % max(1, round(sec / 60.0))
@@ -206,6 +230,41 @@ def ensure_torchao(ctx, status, site):
     except Exception as exc:
         shutil.rmtree(folder, ignore_errors=True)
         ctx.log("Quantization is not available on this worker (%s): the model loads in full precision." % str(exc)[:300])
+        return None
+
+
+def ensure_bnb(ctx, status, site):
+    """bitsandbytes (NF4 4-bit weights that can move between RAM and GPU) in a folder of its own, installed once."""
+    try:
+        from importlib.metadata import version
+        tv = version("torch")
+    except Exception:
+        tv = "unknown"
+    folder = os.path.join(data_dir("text-to-music-runtime"), "bnb-" + re.sub(r"[^0-9a-z.]+", "-", tv.lower()))
+    marker = os.path.join(folder, ".ready")
+    if os.path.exists(marker):
+        return folder
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, exist_ok=True)
+    status("installing", "Installing bitsandbytes for 4-bit on the GPU (once per worker)…", None)
+    try:
+        pip_install(ctx, ["--target", folder, "--no-deps", "bitsandbytes>=0.45"], status)
+        e = os.environ.copy()
+        e["PYTHONPATH"] = folder + os.pathsep + child_path(site)
+        e["PYTHONNOUSERSITE"] = "1"
+        r = subprocess.run([sys.executable, "-c", "import bitsandbytes as b; from bitsandbytes.nn import Linear4bit, Params4bit; "
+                            "print(b.__version__)"], env=e, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1][:300])
+        ver = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "?"
+        with open(marker, "w", encoding="utf-8") as fh:
+            fh.write(ver)
+        ctx.log("bitsandbytes %s ready for 4-bit (NF4) on the GPU." % ver)
+        return folder
+    except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        ctx.log("bitsandbytes is not available on this worker (%s): 4-bit uses torchao." % str(exc)[:300])
         return None
 
 
@@ -345,7 +404,47 @@ def is_oom(exc):
 
 Q_FACTOR = {0: 1.0, 8: 0.55, 4: 0.35}       # memory of the quantized model compared with 16-bit
 MINIMAX_END_TOKEN = 151670                  # <|audio_end|> of MiniMax Music 3 (diffusers minimax_music3/encoders.py)
+
+def instrumental_sections(seconds):
+    """An instrumental song structure for MiniMax Music 3, about 20 s a section (one bare [Instrumental] ran ~22 s)."""
+    n = max(2, -(-int(float(seconds)) // 12)) + 1     # a bit more song than asked: the length cuts it, not silence
+    middle = ["[Instrumental]", "[Solo]", "[Instrumental]", "[Bridge]"]
+    tags = ["[Intro]"] + [middle[i % len(middle)] for i in range(n - 2)] + ["[Outro]"]
+    return "\n".join(tags)
 Q_SKIP = ("vae", "vocoder", "audio_encoder", "audio_token", "tokenizer", "scheduler", "feature_extractor")
+
+def nf4_module(torch, module, dev):
+    """Replace the Linear layers of a module by bitsandbytes Linear4bit (NF4). Each layer is quantized on the GPU, one
+    at a time, and goes back where the module was (the computer's memory when the model is offloaded)."""
+    import gc
+    import bitsandbytes as bnb
+    try:
+        home = next(module.parameters()).device
+    except StopIteration:
+        return 0
+    count = 0
+    for parent in list(module.modules()):
+        for cname, child in list(parent.named_children()):
+            if type(child) is not torch.nn.Linear or child.in_features % 64 or child.out_features < 64:
+                continue
+            new = bnb.nn.Linear4bit(child.in_features, child.out_features, bias=child.bias is not None,
+                                    compute_dtype=torch.bfloat16, quant_type="nf4", device="meta")
+            new.weight = bnb.nn.Params4bit(child.weight.data.to(torch.bfloat16).cpu(), requires_grad=False, quant_type="nf4")
+            if child.bias is not None:
+                new.bias = torch.nn.Parameter(child.bias.data.to(torch.bfloat16).cpu(), requires_grad=False)
+            new = new.to(dev)               # quantizes to NF4 on the GPU
+            if str(home) != str(torch.device(dev)) and home.type != "meta":
+                new = new.to(home)
+            setattr(parent, cname, new)
+            del child
+            count += 1
+            if count % 40 == 0:
+                gc.collect()
+                torch.cuda.empty_cache()
+    gc.collect()
+    torch.cuda.empty_cache()
+    return count
+
 
 def quantize_modules(torch, named, bits, dev):
     """Weight-only quantization (torchao) of the large parts of a model: their Linear layers keep 8- or 4-bit weights.
@@ -367,12 +466,15 @@ def quantize_modules(torch, named, bits, dev):
             if on_cpu:
                 from torchao.dtypes import Int4CPULayout
                 return Int4WeightOnlyConfig(group_size=128, layout=Int4CPULayout())
-            return Int4WeightOnlyConfig(group_size=128)
+            try:                       # tinygemm format: CUDA, bfloat16, no extra package (the default 'plain' needs mslk)
+                return Int4WeightOnlyConfig(group_size=128, int4_packing_format="tile_packed_to_4d")
+            except TypeError:
+                return Int4WeightOnlyConfig(group_size=128)
         except ImportError:
             from torchao.quantization import int8_weight_only, int4_weight_only
             return int8_weight_only() if b == 8 else int4_weight_only(group_size=128)
 
-    used, done, before, after = bits, [], 0, 0
+    used, done, before, after, nf4 = bits, [], 0, 0, [False]
     for name, m in named:
         if m is None or not isinstance(m, torch.nn.Module) or any(s in name.lower() for s in Q_SKIP):
             continue
@@ -381,6 +483,17 @@ def quantize_modules(torch, named, bits, dev):
             continue
         size0 = sum(p.numel() * p.element_size() for p in m.parameters())
         on_cpu = dev != "cuda"
+        if used == 4 and not on_cpu and os.environ.get("TTM_BNB") == "1":
+            try:                            # bitsandbytes NF4: weights that can move between RAM and GPU (offloading)
+                k = nf4_module(torch, m, dev)
+            except Exception as exc:
+                raise RuntimeError("4-bit (bitsandbytes NF4) failed on this GPU: %s. Choose Quantization: 8-bit."
+                                   % str(exc).splitlines()[0][:200]) from None
+            before += size0
+            after += n * 0.5 + n * 0.03
+            done.append("%s %.1fB" % (name, n / 1e9))
+            nf4[0] = True
+            continue
         if used == 4 and not on_cpu:
             m.to(dev)                       # 4-bit GPU kernels pack the weights on the GPU
         try:
@@ -396,8 +509,8 @@ def quantize_modules(torch, named, bits, dev):
         after += n * (1.0 if used == 8 else 0.5) + n * 0.02     # packed weights plus scales and the unquantized rest
         done.append("%s %.1fB" % (name, n / 1e9))
     if done:
-        emit("log", text="Quantized to %d-bit weights: %s (about %.1f GB instead of %.1f GB)." % (
-            used, ", ".join(done), after / 2 ** 30, before / 2 ** 30))
+        emit("log", text="Quantized to %d-bit weights%s: %s (about %.1f GB instead of %.1f GB)." % (
+            used, " (NF4, bitsandbytes)" if nf4[0] else "", ", ".join(done), after / 2 ** 30, before / 2 ** 30))
     else:
         emit("log", text="Quantization: no part of this model was large enough to quantize.")
     return used
@@ -472,6 +585,13 @@ def main():
         elif fam in ("acestep", "stable") or job["params_b"] in ("1.5B", "3.3B"):
             emit("log", text="Running %s on the CPU: this works but is slow (minutes per take)." % repo)
     emit("device", device=device, where=where, vram_gb=round(vram, 1))
+    if device == "cuda":
+        try:
+            free_b, total_b = torch.cuda.mem_get_info()
+            emit("log", text="GPU memory free at the start: %.1f of %.1f GB%s." % (free_b / 1e9, total_b / 1e9,
+                 " (other programs are using the rest)" if free_b < 0.85 * total_b else ""))
+        except Exception:
+            pass
 
     state = {"take": 0, "steps": 1}
     def step_cb(step, total=None):
@@ -522,6 +642,10 @@ def main():
 
         if fam == "minimax":
             from diffusers import ModularPipeline
+            if dev != "cpu" and job.get("quant") == 4 and vram < 40 * Q_FACTOR[4] and os.environ.get("TTM_BNB") != "1":
+                emit("log", text="4-bit is not available here (on a %.0f GB GPU the model is offloaded, and 4-bit weights "
+                                  "cannot move between the computer's memory and the GPU): using 8-bit." % vram)
+                job["quant"] = 8
             qf = Q_FACTOR[job.get("quant") or 0]
             if dev == "cpu":               # float32 (~44 GB, ~13 GB at 8-bit) unless the CPU has native bfloat16 (~22 GB)
                 cpu_dtype = state.get("cpu_dtype") or (torch.bfloat16 if cpu_has_bf16(torch) else torch.float32)
@@ -544,17 +668,75 @@ def main():
             else:                          # model card: automatic CPU offload ~22 GB, plus layer streaming for 8 GB cards
                 from diffusers import ComponentsManager
                 manager = ComponentsManager()
-                manager.enable_auto_cpu_offload(device=dev)
+                nf4_gpu = job.get("quant") == 4 and os.environ.get("TTM_BNB") == "1"
+                pair_ref = {"pair": ()}
+
+                def pair_strategy(hooks, model_id, model, execution_device):
+                    """Keeps the language model and the depth decoder on the GPU together (the autoregressive step needs
+                    both); for any other part, frees the largest residents until it fits."""
+                    pair = pair_ref["pair"]
+                    if any(model is m for m in pair):
+                        return [h for h in hooks if not any(h.model is m for m in pair)]
+                    try:
+                        free = torch.cuda.mem_get_info()[0]
+                    except Exception:
+                        return list(hooks)
+                    need = model.get_memory_footprint() + (512 << 20)
+                    out = []
+                    for h in sorted(hooks, key=lambda h: -h.model.get_memory_footprint()):
+                        if need <= free:
+                            break
+                        out.append(h)
+                        free += h.model.get_memory_footprint()
+                    return out
+                if nf4_gpu:
+                    manager.enable_auto_cpu_offload(device=dev, offload_strategy=pair_strategy)
+                else:
+                    manager.enable_auto_cpu_offload(device=dev)
                 pipe = ModularPipeline.from_pretrained(repo, components_manager=manager)
                 pipe.load_components(dtype=torch.bfloat16)
                 if job.get("quant"):
                     state["quant_used"] = quantize_modules(torch, components_of(pipe), job["quant"], dev)
                 mode = "with CPU offloading"
-                if vram < 24 * qf:
+                if nf4_gpu:
+                    pair_ref["pair"] = (pipe.language_model, pipe.rvq_depth_decoder)
+                    try:                       # the two are placed by the block itself, before each take
+                        from accelerate.hooks import remove_hook_from_module
+                        import types
+                        for comp in pair_ref["pair"]:
+                            remove_hook_from_module(comp)
+                            # a placeholder hook: the pipeline reads its execution device from it; it moves nothing
+                            comp._hf_hook = types.SimpleNamespace(execution_device=torch.device(dev),
+                                                                  pre_forward=lambda module, *a, **k: (a, k),
+                                                                  post_forward=lambda module, out: out)
+                        state["nf4_pair"] = pair_ref["pair"]
+                    except Exception as exc:
+                        emit("log", text="Could not take the language model out of the automatic offloading (%s)." % str(exc)[:160])
+                    try:
+                        torch.cuda.empty_cache()
+                        fp = {k: getattr(pipe, k).get_memory_footprint() / 2 ** 30 for k in ("language_model", "rvq_depth_decoder", "transformer")}
+                        emit("log", text="4-bit sizes: language model %.2f GB, depth decoder %.2f GB, flow transformer %.2f GB; "
+                                          "GPU free %.2f GB (the first two must fit together)." % (
+                                              fp["language_model"], fp["rvq_depth_decoder"], fp["transformer"],
+                                              torch.cuda.mem_get_info()[0] / 2 ** 30))
+                    except Exception:
+                        pass
+                if vram < 24 * qf and state.get("quant_used") == 4:
+                    emit("log", text="4-bit: the language model fits this GPU with CPU offloading, without layer streaming "
+                                      "(streaming cannot move 4-bit weights).")
+                elif vram < 24 * qf:
                     from diffusers.hooks import apply_group_offloading
-                    apply_group_offloading(pipe.language_model, onload_device=torch.device(dev), offload_type="leaf_level",
-                                           use_stream=True)
-                    mode = "with CPU offloading and layer streaming (small GPU: slow)"
+                    try:
+                        apply_group_offloading(pipe.language_model, onload_device=torch.device(dev), offload_type="leaf_level",
+                                               use_stream=True)
+                        mode = "with CPU offloading and layer streaming (small GPU: slow)"
+                    except Exception as exc:
+                        try:
+                            apply_group_offloading(pipe.language_model, onload_device=torch.device(dev), offload_type="leaf_level",
+                                                   low_cpu_mem_usage=True)
+                            mode = "with CPU offloading and layer streaming (small GPU: slow)"
+                        except Exception as exc2:
+                            emit("log", text="Layer streaming is not possible here (%s): CPU offloading only." % str(exc2)[:160])
             emit("log", text="MiniMax Music 3 loaded %s%s." % (mode, " (GPU %.0f GB)" % vram if dev != "cpu" else ""))
             rate = int(getattr(pipe, "sampling_rate", 0) or job["rate"])
 
@@ -562,18 +744,29 @@ def main():
                 nonlocal pipe
                 if state.get("gen32") not in (None, gen):        # the float32 reload, once made
                     return state["gen32"](prompt, seconds, seed, steps, guidance)
-                lyrics = job["lyrics"].strip() or "[Instrumental]"
+                lyrics = job["lyrics"].strip() or instrumental_sections(seconds)
+                if not job["lyrics"].strip():
+                    emit("log", text="Instrumental structure for %d s: %s" % (int(seconds), " ".join(lyrics.split("\n"))))
                 g = torch.Generator(dev).manual_seed(seed)
-                # audio_duration is only an upper bound: the language model may emit its end-of-audio token
-                # early (a 60 s request gave 21.8 s). Hold that token until 97% of the asked length.
+                # audio_duration is only an upper bound: the model ends where its song structure ends (a bare
+                # [Instrumental] gave 21.8 s of 60). Instrumentals get sections sized to the length; the end token
+                # is held up to 85% only, since holding it longer leaves silence where the model wanted to end.
                 try:
                     fr = float(getattr(pipe, "frame_rate", 0) or 25.0)
                 except Exception:
                     fr = 25.0
-                hold = {"calls": 0, "until": int(float(seconds) * fr * 0.97) + 1}
+                hold = {"calls": 0, "until": 0}   # holding the end token makes the model fill time with silence: not used
+
+                t_lm = time.monotonic()
+                total_frames = max(1, int(float(seconds) * fr))
 
                 def no_early_end(_mod, _inp, out_logits):
                     hold["calls"] += 1
+                    c = hold["calls"]
+                    if c % 25 == 0:          # the language model writes the song frame by frame: show how far it is
+                        el = time.monotonic() - t_lm
+                        emit("lm", take=state["take"], frames=c - 1, total=total_frames, fr=fr,
+                             left=(el / max(1, c - 1)) * max(0, total_frames - c + 1))
                     if hold["calls"] <= hold["until"] and out_logits.shape[-1] > MINIMAX_END_TOKEN:
                         out_logits = out_logits.clone()
                         out_logits[..., MINIMAX_END_TOKEN] = -1e9
@@ -584,6 +777,20 @@ def main():
                     handle = pipe.language_model.lm_head.register_forward_hook(no_early_end)
                 except Exception as exc:
                     emit("log", text="Could not hold the end of the song (%s): the model may end the take early." % exc)
+                if state.get("nf4_pair"):              # NF4 on a small GPU: language model + depth decoder on the GPU
+                    pair = state["nf4_pair"]
+                    try:                                # first the other parts back to RAM (offloading brings them when needed)
+                        for comp in getattr(pipe, "components", {}).values():
+                            if isinstance(comp, torch.nn.Module) and not any(comp is m for m in pair):
+                                p0 = next(comp.parameters(), None)
+                                if p0 is not None and p0.is_cuda:
+                                    comp.to("cpu")
+                    except Exception as exc:
+                        emit("log", text="Could not move the other parts off the GPU (%s)." % str(exc)[:160])
+                    torch.cuda.empty_cache()
+                    for comp in pair:
+                        comp.to(dev)
+                    torch.cuda.empty_cache()
                 try:
                     with torch.inference_mode():
                         out = pipe(prompt=prompt, lyrics=lyrics, audio_duration=float(seconds), generator=g, output="audios")
@@ -676,11 +883,36 @@ def main():
                                "your account, then save that account's token in EsaSim (Profile > Keys) or in the "
                                "block's Hugging Face token." % (repo, repo)) from None
         if device == "cuda" and is_oom(exc):
+            import gc
+            exc.__traceback__ = None              # release the half-loaded model held by the traceback's frames
+            gc.collect()
             torch.cuda.empty_cache()
             if fam == "minimax":
-                raise RuntimeError("Not enough GPU memory for MiniMax Music 3 (%.0f GB) even with offloading: "
-                                   "choose a shorter length or ACE-Step." % vram) from None
-            if fam in ("stable", "acestep") and not offload:
+                try:
+                    free_b, total_b = torch.cuda.mem_get_info()
+                    mem = "%.1f of %.1f GB of GPU memory free" % (free_b / 1e9, total_b / 1e9)
+                except Exception:
+                    mem = "GPU memory unknown"
+                host = "cuda" not in text.lower() and "gpu" not in text.lower()
+                emit("log", text="Loading ran out of %s memory (%s): %s" % ("the computer's" if host else "GPU", mem,
+                                                                      text.strip().splitlines()[0][:220] if text.strip() else type(exc).__name__))
+                if not job.get("quant") and job.get("quant_fallback"):
+                    emit("log", text="Retrying once with 8-bit weights (about half the memory)…")
+                    job["quant"] = 8
+                    try:
+                        gen, rate = load(device, offload)
+                        exc = None
+                    except Exception as exc2:
+                        text = str(exc2)
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                        if not is_oom(exc2):
+                            raise
+                if exc is not None:
+                    raise RuntimeError("MiniMax Music 3 did not fit when loading on this GPU (%.0f GB; %s). It usually fits "
+                                       "with offloading: close programs using the GPU (games, 3D apps, other runs) and try "
+                                       "again, choose Quantization 8-bit, or Run on: CPU." % (vram, mem)) from None
+            elif fam in ("stable", "acestep") and not offload:
                 emit("log", text="Not enough GPU memory to hold the model whole: loading it with offloading.")
                 offload = True
                 gen, rate = load(device, True)
@@ -701,6 +933,21 @@ def main():
         t0 = time.monotonic()
         try:
             audio, sr = gen(job["prompt"], job["seconds"], take["seed"], job["steps"], job["guidance"])
+            if fam == "minimax" and device == "cuda":     # it decides where a song ends: retry short songs
+                def secs(a, r):
+                    return max(np.asarray(a).shape) / float(r)
+                tries = 0
+                while tries < 3 and secs(audio, sr) < 0.9 * float(job["seconds"]):
+                    tries += 1
+                    seed2 = take["seed"] + 100003 * tries
+                    emit("log", text="The model ended the song at %.1f s of the %d s asked: trying again with seed %d "
+                                      "(%d of 3; the longest take is kept)." % (secs(audio, sr), int(job["seconds"]), seed2, tries))
+                    emit("status", phase="generating", message="Take %d of %d ended early (%.0f s): trying another seed (%d of 3)…" % (
+                        i + 1, len(job["takes"]), secs(audio, sr), tries), current=i + 1)
+                    a2, sr2 = gen(job["prompt"], job["seconds"], seed2, job["steps"], job["guidance"])
+                    if secs(a2, sr2) > secs(audio, sr):
+                        audio, sr = a2, sr2
+                        take["seed"] = seed2
         except Exception as exc:
             if device == "cuda" and is_oom(exc):
                 raise RuntimeError("The GPU ran out of memory while composing (%s, %g s). Choose a shorter length or a smaller model." % (repo, job["seconds"])) from None
@@ -723,6 +970,13 @@ def main():
             audio = audio * min(0.89 / peak, 20.0)            # peak at -1 dBFS
         n = audio.shape[1]
         fi, fo = min(n // 4, int(0.01 * sr)), min(n // 4, int(0.08 * sr))
+        if fam == "minimax":
+            got = n / float(sr)
+            if got >= 0.98 * float(job["seconds"]):
+                fo = min(n // 4, int(2.5 * sr))            # the length cut the song: fade it out
+            elif got < 0.9 * float(job["seconds"]):
+                emit("log", text="The model ended this song at %.1f s of the %d s asked (it decides where a song ends; "
+                                  "lyrics or more [section] tags make longer songs)." % (got, int(job["seconds"])))
         if fi > 0:
             audio[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
         if fo > 0:
@@ -830,7 +1084,16 @@ def compose(ctx, p, status, hb):
     if turbo and guidance > 1:
         ctx.log("ACE-Step Turbo is guidance-distilled: Guidance is ignored.")
     text_prompt = prompt
-    if family != "acestep":          # the other models only read the prompt: put tempo and key into it
+    if family == "minimax":           # the model card's labelled caption style: "Genre: …. BPM: 96. Key: C major."
+        parts = [prompt.rstrip(" .") + "."]
+        if bpm and "bpm" not in prompt.lower():
+            parts.append("BPM: %d." % bpm)
+        if key and key.lower() not in prompt.lower():
+            parts.append("Key: %s." % key)
+        if not lyrics.strip():
+            parts.append("Instrumental, no vocals.")
+        text_prompt = " ".join(parts)
+    elif family != "acestep":          # the other models only read the prompt: put tempo and key into it
         if bpm and "bpm" not in prompt.lower():
             text_prompt += ", %d BPM" % bpm
         if key and key.lower() not in prompt.lower():
@@ -868,12 +1131,17 @@ def compose(ctx, p, status, hb):
     qdir = ensure_torchao(ctx, status, site) if quant else None
     if quant and not qdir:
         quant = 0
+    bdir = ensure_bnb(ctx, status, site) if quant == 4 and not device.startswith("CPU") else None
+    quant_fallback = 0
+    if not quant and family == "minimax" and not device.startswith("CPU"):       # a GPU run can retry at 8-bit if it does not fit
+        qdir = ensure_torchao(ctx, status, site)
+        quant_fallback = 8 if qdir else 0
     import tempfile
     work = tempfile.mkdtemp(prefix="run-", dir=data_dir("text-to-music-work"))   # not in the job folder: not a result
     job = {"parent_pid": os.getpid(), "family": family, "repo": repo, "device": device, "params_b": params_b,
            "need_gb": need, "rate": rate, "prompt": text_prompt, "lyrics": lyrics, "language": language, "bpm": bpm,
            "key": key, "negative": negative, "seconds": seconds, "steps": steps, "guidance": guidance,
-           "takes": takes, "work": work, "quant": quant}
+           "takes": takes, "work": work, "quant": quant, "quant_fallback": quant_fallback}
     job_path = os.path.join(work, "job.json")
     with open(job_path, "w", encoding="utf-8") as fh:
         json.dump(job, fh)
@@ -881,7 +1149,9 @@ def compose(ctx, p, status, hb):
     with open(child, "w", encoding="utf-8") as fh:
         fh.write(CHILD)
     env = os.environ.copy()
-    env["PYTHONPATH"] = (qdir + os.pathsep if qdir else "") + child_path(site)
+    env["PYTHONPATH"] = (bdir + os.pathsep if bdir else "") + (qdir + os.pathsep if qdir else "") + child_path(site)
+    if bdir:
+        env["TTM_BNB"] = "1"
     env.update(PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", HF_HUB_DISABLE_TELEMETRY="1",
                HF_HUB_DISABLE_PROGRESS_BARS="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1", TRANSFORMERS_VERBOSITY="error",
                DIFFUSERS_VERBOSITY="error", TOKENIZERS_PARALLELISM="false")
@@ -951,6 +1221,16 @@ def compose(ctx, p, status, hb):
             info.update(load_s=ev.get("load_s"), where=ev.get("where"), device=ev.get("device"), quant=ev.get("quant") or 0)
             status("model_ready", "Model ready on %s in %.0f s%s." % (ev.get("where"), ev.get("load_s") or 0,
                    ", %d-bit weights" % info["quant"] if info["quant"] else ""), 12)
+        elif kind == "lm":
+            frac = 0.85 * min(1.0, ev["frames"] / float(max(1, ev["total"])))
+            hb["percent"] = int(pct_for(ev["take"], frac))
+            left = ev.get("left") or 0
+            hb["message"] = "Take %d of %d: writing the song, %.0f s of %.0f s%s" % (
+                ev["take"], count, ev["frames"] / ev["fr"], ev["total"] / ev["fr"],
+                " (about %s left, then the sound is rendered)" % hm(left + 180) if left > 0 else "")
+            ctx.progress(hb["percent"], hb["message"])
+            ctx.telemetry("studio_status", {"phase": "generating", "message": hb["message"], "percent": hb["percent"],
+                                            "block": "music", "current": ev["take"], "total": count})
         elif kind == "step":
             frac = ev["step"] / max(1, ev["steps"])
             hb["percent"] = int(pct_for(ev["take"], frac))
@@ -985,6 +1265,12 @@ def compose(ctx, p, status, hb):
                    "prompt": prompt}
             rows.append(row)
             ctx.log("%s: %.1f s of music in %.1f s (seed %d)" % (name, ev["seconds"], ev["made_in_s"], ev["seed"]))
+            try:
+                gaps = quiet_stretches(ev["path"])
+                if gaps:
+                    ctx.log("  Silent stretches in %s: %s" % (name, ", ".join("%.1f–%.1f s" % g for g in gaps)))
+            except Exception:
+                pass
             if live:
                 send_live(ctx, row, ev["path"], mp3_path if mp3_name else None, count)
             status("generated", "Take %d of %d ready — %s (%.0f s)" % (ev["i"], count, name, ev["made_in_s"]),

@@ -1,14 +1,12 @@
 # Music Studio
 
-Describe a soundtrack, pick a model from a dropdown (small to large, MiniMax Music 3 included), type the length and the number of variations, and press Compose: starts a run of the Text to music block
-
-Wire the Text to music block's live telemetry into Status. The view writes its settings into the block named in Text to music block (node id, default music) for that run only. Length accepts 90, 1:30 or 2m 30s.
+A three-step music studio: a gear for the model, GPU/CPU and quantization; 1 describe what you want to hear, 2 tempo, key, length and lyrics, 3 how many variations, then Compose: starts a run of the T
 
 An [EsaSim](https://esacode.com/) blueprint block: a view that draws in the browser, in JavaScript (`frontend.js`, `function render(ctx)`).
 
 | | |
 |---|---|
-| Block | `ws-music-studio` · version 9 |
+| Block | `ws-music-studio` · version 16 |
 | Workspace | Gianluca De Novi's workspace |
 | Author | Gianluca De Novi |
 

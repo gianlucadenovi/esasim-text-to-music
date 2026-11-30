@@ -1,14 +1,12 @@
 # Music takes · listen, rate, download
 
-One card per music take: waveform (click to seek), play, 1–5 star rating, WAV/MP3 downloads; zip of all or best-rated takes, ratings CSV and a model leaderboard over all runs.
-
-Wire the Text to music block's Music, MP3 copies and Takes outputs, and its live telemetry into Live takes so each take plays as soon as it is made. Rate with the stars or the keys 1–5 (0 clears) on a focused card; Space plays. Ratings stay with the view across runs; Ratings CSV saves them all.
+A track list of music takes: one row each with play, a waveform with a moving playback cursor (click or drag to seek), 1–5 stars and MP3/WAV downloads; zip of all or best-rated takes, ratings CSV and 
 
 An [EsaSim](https://esacode.com/) blueprint block: a view that draws in the browser, in JavaScript (`frontend.js`, `function render(ctx)`).
 
 | | |
 |---|---|
-| Block | `ws-music-takes-listen-rate-download` · version 1 |
+| Block | `ws-music-takes-listen-rate-download` · version 2 |
 | Workspace | Gianluca De Novi's workspace |
 | Author | Gianluca De Novi |
 
