@@ -234,11 +234,11 @@ An [EsaSim](https://esacode.com/) project of the workspace Gianluca De Novi's wo
 
 ### Blueprints in this repository
 
-- [1 · Compose, listen and rate](blueprints/1-compose-listen-and-rate.json) · 3 blocks · version 29
+- [1 · Compose, listen and rate](blueprints/1-compose-listen-and-rate.json) · 3 blocks · version 31
 
 ### Workspace blocks it uses
 
-- [Music Studio](blocks/ws-music-studio) · version 24
+- [Music Studio](blocks/ws-music-studio) · version 26
 - [Text to music](blocks/ws-text-to-music) · version 50
 - [Music takes · listen, rate, download](blocks/ws-music-takes-listen-rate-download) · version 15
 

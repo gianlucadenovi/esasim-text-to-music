@@ -6,7 +6,7 @@ An [EsaSim](https://esacode.com/) blueprint block: a view that draws in the brow
 
 | | |
 |---|---|
-| Block | `ws-music-studio` · version 24 |
+| Block | `ws-music-studio` · version 26 |
 | Workspace | Gianluca De Novi's workspace |
 | Author | Gianluca De Novi |
 

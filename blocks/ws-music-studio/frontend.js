@@ -1,5 +1,5 @@
 // ── EsaSim block ──────────────────────────────────────────────────────
-// Music Studio (ws-music-studio) · version 24 · view, JavaScript: function render(ctx)
+// Music Studio (ws-music-studio) · version 26 · view, JavaScript: function render(ctx)
 // A three-step music studio: a gear for the model, GPU/CPU and quantization; 1 describe what you want to hear, 2 tempo, key, length and lyrics, 3 how many variations, then Compose: starts a run of the T
 // Workspace: Gianluca De Novi's workspace · Author: Gianluca De Novi
 // Saved: 2026-11-30
@@ -118,7 +118,7 @@ function render(ctx) {
     + '@keyframes st-drift{from{background-position:0% 0%}to{background-position:100% 100%}}'
     + '.st *{box-sizing:border-box}'
     + '.st-top{position:relative;z-index:1;display:flex;align-items:center;gap:10px;padding:14px 16px 0;min-height:58px}'
-    + '.st-logo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);height:min(46%,340px);width:auto;opacity:.13;pointer-events:none;z-index:0;display:none}'
+    + '.st-logo{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);height:min(34vh,180px);width:auto;opacity:.13;pointer-events:none;z-index:0;display:none}'
     + '.st-page{position:relative;z-index:1}'
     + '.st-ring{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;opacity:0;transition:opacity .5s}'
     + '.st-eq{flex:1;min-height:120px;display:flex;align-items:center;justify-content:center;gap:5px;position:relative;padding:10px 0}'
@@ -201,7 +201,7 @@ function render(ctx) {
     + '.st.dk .st-msg{background:var(--panel,#1d1e26);color:#ff9fb0}.st.dk .st-prog{background:rgba(255,255,255,.12)}'
     + '.st.dk .st-ev{color:var(--ink-2,#b9b6c8)}.st.dk .st-tag{background:rgba(140,110,240,.22);color:#d6c9ff}'
     + '.st.dk .st-drawer{background:color-mix(in srgb,var(--panel,#1d1e26) 96%,transparent);color:var(--ink,#e7e5ef)}.st.dk .st-dh{border-bottom-color:var(--line,#2e2f3a)}'
-    + '.st.dk .st-seg{background:var(--panel-2,#252632)}.st.dk .st-seg button{color:var(--ink-2,#b9b6c8)}.st.dk .st-seg button.on{background:var(--panel,#1d1e26);color:var(--ink,#e7e5ef);box-shadow:0 1px 4px rgba(0,0,0,.4)}'
+    + '.st.dk .st-seg{background:var(--panel-2,#252632)}.st.dk .st-seg button{color:var(--ink-2,#b9b6c8)}.st.dk .st-seg button.on{background:linear-gradient(135deg,#6a44d8,#c04fd0);color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.4)}'
     + '.st.dk .st-mchip{background:var(--panel-2,#252632);color:var(--ink-2,#b9b6c8)}.st.dk .st-mdesc{background:var(--panel-2,#252632);color:var(--ink-2,#b9b6c8)}'
     + '.st.dk [data-o="pct"]{color:var(--ink,#e7e5ef)!important}'
     + '.st.dk details summary{color:var(--ink,#e7e5ef)}.st.dk .st-glass{color:var(--ink,#e7e5ef)}'

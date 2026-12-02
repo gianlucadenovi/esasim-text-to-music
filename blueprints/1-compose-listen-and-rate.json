@@ -5,7 +5,7 @@
     },
     "name": "1 · Compose, listen and rate",
     "description": "Prompt → N seeded music takes with the chosen Hugging Face model → listen, rate 1–5 stars, compare models and download WAV/MP3.",
-    "published_version": 29,
+    "published_version": 31,
     "updated": "2026-11-30 09:47:07",
     "graph": {
         "nodes": [

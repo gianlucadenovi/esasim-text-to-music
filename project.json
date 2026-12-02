@@ -14,14 +14,14 @@
         {
             "name": "1 · Compose, listen and rate",
             "file": "blueprints/1-compose-listen-and-rate.json",
-            "published_version": 29,
+            "published_version": 31,
             "nodes": 3
         }
     ],
     "blocks": [
         {
             "id": "ws-music-studio",
-            "version": 24,
+            "version": 26,
             "name": "Music Studio"
         },
         {
